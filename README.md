@@ -27,10 +27,14 @@ It needs the MongoDB adapter, and a collection that stores each document's path,
 
 **On its own.** Nested Docs Browser needs the MongoDB adapter and a collection that stores each document's path. Its default look works with no theme at all. It doesn't use any other plugin.
 
+**Needs.** Payload `^3.80.0` and React `^19.0.0` as peer dependencies. No other EXTANT APE plugin is required.
+
 **Works with:**
 
 - **Color Theory** (`@extantape/payload-plugin-color-theory`): each `--ndb-*` variable falls back to a `--palette-*` token, and Color Theory writes those, so the browser follows the site's theme in light and dark. They share token names, not code; any theme that sets the same names works too.
 - **Nested Docs** (`@payloadcms/plugin-nested-docs`): its breadcrumb URL can serve as the path field.
+
+**Color Theory.** Yes, through the `--palette-*` fallbacks in the Color Theory entry above.
 
 **Family.** Nested Docs Browser is in the Navigation family, with Menu. They're meant to sit side by side in a site's navigation, but nothing in either plugin's code connects them yet. The families are a working draft that may change.
 
