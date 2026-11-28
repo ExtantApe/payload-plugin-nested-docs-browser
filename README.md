@@ -31,7 +31,7 @@ It needs the MongoDB adapter, and a collection that stores each document's path,
 
 **Works with:**
 
-- **Color Theory** (`@extantape/payload-plugin-color-theory`): each `--ndb-*` variable falls back to a `--palette-*` token, and Color Theory writes those, so the browser follows the site's theme in light and dark. They share token names, not code; any theme that sets the same names works too.
+- **Color Theory** (`@extantape/payload-plugin-color-theory`): each `--ndb-*` variable falls back to a `--palette-*` token, and Color Theory writes those, so the browser follows the site's theme in light and dark. Neither imports the other, and any theme that sets the same token names works too.
 - **Nested Docs** (`@payloadcms/plugin-nested-docs`): its breadcrumb URL can serve as the path field.
 
 **Color Theory.** Yes, through the `--palette-*` fallbacks in the Color Theory entry above.
