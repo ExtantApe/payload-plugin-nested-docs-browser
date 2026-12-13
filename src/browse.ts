@@ -67,13 +67,22 @@ export const clearBrowseCache = () => cache.clear()
 export const browseCacheSize = () => cache.size
 export async function cached<T>(key: string, ttlMs: number, make: () => Promise<T>, keep: (value: T) => boolean = () => true): Promise<T> {
   const hit = cache.get(key)
-  if (hit && Date.now() - hit.at < ttlMs) return hit.value as T
+  if (hit && Date.now() - hit.at < ttlMs) return copyOf(hit.value as T)
   const value = await make()
   cache.delete(key)
   if (!keep(value)) return value
   while (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!)
-  cache.set(key, { at: Date.now(), value })
+  cache.set(key, { at: Date.now(), value: copyOf(value) })
   return value
+}
+
+// Callers get their own copy, so changing a result in place cannot change what later callers receive.
+function copyOf<T>(value: T): T {
+  try {
+    return structuredClone(value)
+  } catch {
+    return value
+  }
 }
 
 const describe = (o: BrowserOptions, doc: Lean): Described => {

@@ -82,6 +82,7 @@ export const nestedDocsBrowser =
               path: `${base}/groups-check`,
               method: 'get',
               handler: async (req) => {
+                if (!(await allowed(req))) return refused()
                 const update = o.groups && o.groups.access?.update
                 const may = update ? await trueOrWhere(() => update({ req } as never)) : false
                 if (may === false) return refused()
