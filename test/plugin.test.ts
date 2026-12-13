@@ -1,6 +1,6 @@
 import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
-import { buildConfig, getPayload, type Payload } from 'payload'
+import { buildConfig, getPayload, type Config, type Payload } from 'payload'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { browse, browseCacheSize, browseGroup, CACHE_MAX, clearBrowseCache, groupCheck, groupsOverview, nestedDocsBrowser, presentChildren, type BrowserOptions } from '../src/index.js'
@@ -283,7 +283,7 @@ describe('levels for collapsible breadcrumbs', () => {
 
 describe('security and query boundaries', () => {
   it('makes saved groups public to read and denies writes unless the site provides a rule', async () => {
-    const config = { collections: [{ slug: 'taxa', fields: [] }] }
+    const config = { collections: [{ slug: 'taxa', fields: [] }] } as unknown as Config
     const rules = { create: () => true, update: () => true, delete: () => true }
     const defaults = (await nestedDocsBrowser({ ...opts, groups: {} })(config)).collections!.find((c) => c.slug === 'nested-groups')!.access!
     expect(await defaults.read!({} as never)).toBe(true)
@@ -297,7 +297,7 @@ describe('security and query boundaries', () => {
     const find = vi.spyOn(payload, 'find')
     try {
       for (const query of [{}, { and: [{ name: { equals: 'Snakes' } }, {}] }, { name: { unknownOperator: 'Snakes' } }]) {
-        const config = await nestedDocsBrowser({ ...opts, groups: { access: { update: () => query as never } } })({})
+        const config = await nestedDocsBrowser({ ...opts, groups: { access: { update: () => query as never } } })({} as Config)
         const check = config.endpoints!.find((e) => e.path.endsWith('groups-check'))!
         const response = await check.handler({ url: 'http://x/api', payload } as never)
         expect(response.status, JSON.stringify(query)).toBe(403)
