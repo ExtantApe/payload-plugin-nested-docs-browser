@@ -337,6 +337,7 @@ describe('security and query boundaries', () => {
     const page = await browseGroup(payload, filtered, lizards.id)
     expect.soft(lizards.rule.exclude).not.toContain('reptilia/squamata/colubridae')
     expect.soft(JSON.stringify([overview, page])).not.toContain('colubridae')
+    expect.soft((await groupCheck(payload, filtered, 'reptilia/squamata')).none).toContain('reptilia/squamata/colubridae/pantherophis/guttatus')
     expect.soft(lizards).toMatchObject({ leaves: 2, hiddenLeaves: 1 })
     expect(page!.children.reduce((n, c) => n + c.leaves, 0)).toBe(lizards.leaves)
     expect(page!.children.reduce((n, c) => n + (c.hiddenLeaves ?? 0), 0)).toBe(lizards.hiddenLeaves)

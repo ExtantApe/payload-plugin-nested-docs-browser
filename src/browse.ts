@@ -288,7 +288,8 @@ export async function groupCheck(payload: Payload, o: BrowserOptions, scope?: st
   const constraints: object[] = [{ [o.leaf.field]: o.leaf.equals }]
   if (scope) constraints.push({ [pf]: { $regex: `^${escape(scope)}/` } })
   const leaves = await model.find(withFilter(o, ...constraints), { [pf]: 1 }).lean()
-  const gs = await groups(payload, o, where)
+  // Membership counts every excluded branch, including ones the filter hides from visitors.
+  const gs = (await groupsWithAllExcludes(payload, o, where)).map((g) => ({ ...showable(g), rule: { ...g.rule, exclude: g.allExclude } }))
   const m = groupMembership(leaves.map((l) => String(l[pf])), gs, scope)
   return { checked: leaves.length, groups: gs.length, none: m.none, several: m.several }
 }
