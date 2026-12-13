@@ -1,7 +1,7 @@
 import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { buildConfig, getPayload, type Payload } from 'payload'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { browse, browseCacheSize, browseGroup, CACHE_MAX, clearBrowseCache, groupCheck, groupsOverview, nestedDocsBrowser, presentChildren, type BrowserOptions } from '../src/index.js'
 import { cached } from '../src/browse.js'
@@ -82,8 +82,12 @@ beforeAll(async () => {
 }, 120_000)
 
 afterAll(async () => {
-  await payload?.destroy()
-  await mongo?.stop()
+  clearBrowseCache()
+  try {
+    await payload?.destroy()
+  } finally {
+    await mongo?.stop()
+  }
 })
 
 describe('one level of the tree', () => {
@@ -274,5 +278,99 @@ describe('levels for collapsible breadcrumbs', () => {
     const plain = await browse(payload, opts, 'reptilia/testudines')
     expect(plain.ancestors[0]).not.toHaveProperty('level')
     clearBrowseCache()
+  })
+})
+
+describe('security and query boundaries', () => {
+  it('makes saved groups public to read and denies writes unless the site provides a rule', async () => {
+    const config = { collections: [{ slug: 'taxa', fields: [] }] }
+    const rules = { create: () => true, update: () => true, delete: () => true }
+    const defaults = (await nestedDocsBrowser({ ...opts, groups: {} })(config)).collections!.find((c) => c.slug === 'nested-groups')!.access!
+    expect(await defaults.read!({} as never)).toBe(true)
+    for (const action of ['create', 'update', 'delete'] as const) expect(await defaults[action]!({} as never), action).toBe(false)
+
+    const configured = (await nestedDocsBrowser({ ...opts, groups: { access: rules } })(config)).collections!.find((c) => c.slug === 'nested-groups')!.access!
+    for (const action of ['create', 'update', 'delete'] as const) expect(configured[action], action).toBe(rules[action])
+  })
+
+  it('refuses empty curator queries, invalid nested constraints and unknown operators', async () => {
+    const find = vi.spyOn(payload, 'find')
+    try {
+      for (const query of [{}, { and: [{ name: { equals: 'Snakes' } }, {}] }, { name: { unknownOperator: 'Snakes' } }]) {
+        const config = await nestedDocsBrowser({ ...opts, groups: { access: { update: () => query as never } } })({})
+        const check = config.endpoints!.find((e) => e.path.endsWith('groups-check'))!
+        const response = await check.handler({ url: 'http://x/api', payload } as never)
+        expect(response.status, JSON.stringify(query)).toBe(403)
+        expect(find, JSON.stringify(query)).not.toHaveBeenCalled()
+      }
+    } finally {
+      find.mockRestore()
+    }
+  })
+
+  it('excludes filtered taxa from levels, counts, group children and curator results', async () => {
+    const only = { ...opts, cacheMs: 0, filter: { name: { $nin: ['Squamata', 'Dibamidae', 'Dibamus novaeguineae', 'Pogona barbata', 'Gekko'] } } }
+    try {
+      const parent = await browse(payload, only, 'reptilia')
+      expect(parent.children.map((c) => c.name)).toEqual(['Testudines'])
+      const family = await browse(payload, only, 'reptilia/squamata/agamidae')
+      expect(family.ancestors.map((a) => a.name)).toEqual(['Reptilia'])
+      expect(family.children).toEqual([expect.objectContaining({ name: 'Pogona', leaves: 1 })])
+      expect(await browse(payload, only, 'reptilia/squamata')).toEqual({ node: null, ancestors: [], children: [] })
+
+      const overview = await groupsOverview(payload, only)
+      expect(overview.find((g) => g.name === 'Lizards')?.leaves).toBe(1)
+      const geckos = overview.find((g) => g.name === 'Geckos')!
+      expect((await browseGroup(payload, only, geckos.id))?.children).toEqual([])
+
+      const result = await groupCheck(payload, only, 'reptilia/squamata')
+      expect(result.checked).toBe(4)
+      expect(result.none).toEqual([])
+    } finally {
+      clearBrowseCache()
+    }
+  })
+
+  it('counts all children of a level in one MongoDB aggregation', async () => {
+    const db = payload.db as unknown as { collections: { taxa: { aggregate: (...args: unknown[]) => unknown } } }
+    const aggregate = vi.spyOn(db.collections.taxa, 'aggregate')
+    try {
+      const result = await browse(payload, { ...opts, cacheMs: 0 }, 'reptilia/squamata')
+      expect(result.children).toHaveLength(6)
+      expect(aggregate).toHaveBeenCalledTimes(1)
+    } finally {
+      aggregate.mockRestore()
+      clearBrowseCache()
+    }
+  })
+
+  it('refuses to browse when the MongoDB collection is unavailable', async () => {
+    clearBrowseCache()
+    try {
+      await expect(browse({ db: {} } as unknown as Payload, opts, 'reptilia')).rejects.toThrow('needs the MongoDB adapter and a collection "taxa"')
+    } finally {
+      clearBrowseCache()
+    }
+  })
+
+  it('reuses a cached result for five minutes and refreshes it at expiry', async () => {
+    clearBrowseCache()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      const first = await browse(payload, opts, 'reptilia')
+      now.mockReturnValue(300_999)
+      expect(await browse(payload, opts, 'reptilia')).toBe(first)
+      now.mockReturnValue(301_000)
+      expect(await browse(payload, opts, 'reptilia')).not.toBe(first)
+    } finally {
+      now.mockRestore()
+      clearBrowseCache()
+    }
+  })
+
+  it('returns 404 when the group endpoint cannot find the requested group', async () => {
+    const endpoint = payload.config.endpoints.find((e) => e.path.endsWith('/groups/:id'))!
+    const response = await endpoint.handler({ payload, routeParams: { id: 'no-such-group' } } as never)
+    expect(response.status).toBe(404)
   })
 })
