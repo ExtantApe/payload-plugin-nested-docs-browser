@@ -237,6 +237,22 @@ describe('only an exact true, or a query that is applied', () => {
     for (const res of await Promise.all(calls(build({ ...opts, access: () => true })))) expect(res.status).toBe(200)
   })
 
+  it('checks browse access before applying the curator update rule', async () => {
+    const req = { url: 'http://x/api/nested-docs-browser/taxa/groups-check?scope=reptilia/squamata', payload, user: null }
+    for (const [rule, count] of [[{ name: { equals: 'Snakes' } }, 1], [true, 4]] as const) {
+      const update = vi.fn(() => rule)
+      const check = (allow: boolean) => handler(build({ ...opts, access: () => allow, groups: { access: { update } } }), 'groups-check')(req)
+      const refused = await check(false)
+      expect(refused.status).toBe(403)
+      expect(await refused.json()).toEqual({ errors: [{ message: 'Not allowed.' }] })
+      expect(update).not.toHaveBeenCalled()
+      const allowed = await check(true)
+      expect(allowed.status).toBe(200)
+      expect(await allowed.json()).toMatchObject({ groups: count, checked: 6 })
+      expect(update).toHaveBeenCalledOnce()
+    }
+  })
+
   it('refuses the curator check on a truthy or failing update rule, and limits it to the groups a query matches', async () => {
     const check = async (update: unknown) => {
       const b = build({ ...opts, groups: { access: { update: update as never } } })
@@ -312,12 +328,17 @@ describe('security and query boundaries', () => {
     expect.soft((await groupCheck(payload, branches, path)).checked).toBe(0)
   })
 
-  it('omits filtered taxa from group include and exclude paths', async () => {
+  it('keeps group exclusions when the filter hides their roots', async () => {
     const filtered = { ...opts, cacheMs: 0, filter: { name: { $ne: 'Colubridae' } } }
     const overview = await groupsOverview(payload, filtered)
     const snakes = overview.find((g) => g.name === 'Snakes')!
     expect.soft(snakes.rule.include).toEqual([])
-    expect.soft(overview.find((g) => g.name === 'Lizards')?.rule.exclude).not.toContain('reptilia/squamata/colubridae')
+    const lizards = overview.find((g) => g.name === 'Lizards')!
+    const page = await browseGroup(payload, filtered, lizards.id)
+    expect.soft(lizards.rule.exclude).toContain('reptilia/squamata/colubridae')
+    expect.soft(lizards).toMatchObject({ leaves: 2, hiddenLeaves: 1 })
+    expect(page!.children.reduce((n, c) => n + c.leaves, 0)).toBe(lizards.leaves)
+    expect(page!.children.reduce((n, c) => n + (c.hiddenLeaves ?? 0), 0)).toBe(lizards.hiddenLeaves)
     expect.soft(await browseGroup(payload, filtered, snakes.id)).toMatchObject({ group: { rule: { include: [] } }, children: [] })
   })
 
@@ -328,9 +349,11 @@ describe('security and query boundaries', () => {
     const find = vi.spyOn(payload, 'find').mockResolvedValue({ docs } as unknown as Awaited<ReturnType<Payload['find']>>)
     const options = { ...opts, cacheMs: 0 }
     try {
-      expect.soft((await groupsOverview(payload, options))[0]?.leaves).toBe(2)
+      const overview = (await groupsOverview(payload, options))[0]!
+      expect.soft(overview.leaves).toBe(2)
       const children = (await browseGroup(payload, options, 'overlap'))?.children ?? []
-      expect(children.map((c) => c.name).sort()).toEqual(['Pogona', 'Pogona barbata', 'Pogona vitticeps'])
+      expect.soft(children.map((c) => c.name)).toEqual(['Pogona'])
+      expect(children.reduce((n, c) => n + c.leaves, 0)).toBe(overview.leaves)
     } finally {
       find.mockRestore()
     }
@@ -410,15 +433,30 @@ describe('security and query boundaries', () => {
     }
   })
 
-  it('reuses a cached result for five minutes and refreshes it at expiry', async () => {
+  it('copies cached browse results for each caller', async () => {
+    const first = await browse(payload, opts, 'reptilia')
+    const original = structuredClone(first)
+    first.children.splice(0, 1)
+    const next = await browse(payload, opts, 'reptilia')
+    expect(next).not.toBe(first)
+    expect(next).toEqual(original)
+  })
+
+  it('reuses cached data for five minutes and refreshes it at expiry', async () => {
     clearBrowseCache()
     const now = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    const describe = vi.fn(opts.describe)
+    const options = { ...opts, describe }
     try {
-      const first = await browse(payload, opts, 'reptilia')
+      const first = await browse(payload, options, 'reptilia')
+      expect(describe).toHaveBeenCalled()
+      describe.mockClear()
       now.mockReturnValue(300_999)
-      expect(await browse(payload, opts, 'reptilia')).toBe(first)
+      expect(await browse(payload, options, 'reptilia')).toEqual(first)
+      expect(describe).not.toHaveBeenCalled()
       now.mockReturnValue(301_000)
-      expect(await browse(payload, opts, 'reptilia')).not.toBe(first)
+      expect(await browse(payload, options, 'reptilia')).toEqual(first)
+      expect(describe).toHaveBeenCalled()
     } finally {
       now.mockRestore()
       clearBrowseCache()

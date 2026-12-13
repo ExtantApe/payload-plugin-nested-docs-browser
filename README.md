@@ -92,7 +92,7 @@ Or over HTTP: `GET /api/nested-docs-browser/<collection>?path=…`, `…/groups`
 
 **What it shows, and to whom.** For speed, the browser reads the collection straight from MongoDB, so Payload's access rules, drafts and hidden fields don't apply to it. Two options control access to the tree:
 
-- `filter` (a MongoDB filter) must leave out anything visitors mustn't see: drafts (`_status: 'published'` if the collection has drafts), private or archived records, another site's records on a multi-site install.
+- `filter` (a MongoDB filter) must leave out anything visitors mustn't see: drafts (`_status: 'published'` if the collection has drafts), private or archived records, another site's records on a multi-site install. The filter applies to each document separately, so a descendant of a hidden branch stays reachable by its direct path and its leaves still count at higher levels.
 - `access` decides who may call the browse and group endpoints. The check uses the groups' `update` rule, as above. Without it they're public. Only an answer of exactly `true` lets a request through: `1`, `'yes'`, an object or a thrown error gets 403, never a 500.
 
 Names come from `describe` or the label field. Everyday names and images come from `describe`, so return only what's fine to show. It suits public reference data, such as a taxonomy. The cache holds at most 500 entries and never keeps a miss.

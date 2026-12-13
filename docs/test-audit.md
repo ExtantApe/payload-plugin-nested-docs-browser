@@ -1,5 +1,11 @@
 # Test audit
 
+## 2026-12-12: second round
+
+- Added coverage for anonymous curator requests when `access` refuses or allows access, with both a query and `true` from the group update rule.
+- Checked that mutating a browse result leaves the next cached result intact and that cache hits return separate objects. The expiry test checks when browse recomputes the result.
+- Checked that a filtered-out exclusion still removes its descendants from group totals, that nested includes list and count each leaf once, and that the browser counts overlapping branches and leaves once with fossils off or on.
+
 ## 2026-12-12: periodic audit (14 days)
 
 - Promises: README and decisions cover adaptive layouts and thresholds, every record reachable, the hidden-record switch, live MongoDB counts, cache limits and refresh, saved groups and curator checks, direct-read filters and access rules, translation, links, themes and styling, accessible images, and collapsible breadcrumbs. The newest changelog entry is 0.3.0 on 2026-11-15, the date of the prior audit. It adds folding, narrow trails, full structured data, level metadata, and standalone breadcrumb exports. Code also refuses unsupported databases and returns 404 for missing nodes and groups. No money or children's safety features were found.

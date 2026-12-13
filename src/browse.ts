@@ -203,17 +203,27 @@ export async function groups(payload: Payload, o: BrowserOptions, where?: Where)
   const saved = docs as unknown as Record<string, unknown>[]
   const idOf = (v: unknown) => v && typeof v === 'object' ? (v as { id?: unknown }).id : v
   const relationIds = (values: unknown) => ((values as unknown[]) ?? []).map(idOf).filter((id) => id != null)
-  const ids = [...new Set(saved.flatMap((g) => [...relationIds(g.include), ...relationIds(g.exclude)]))]
-  const taxa = ids.length ? await modelOf(payload, o.collection).find(withFilter(o, { _id: { $in: ids } }), { [pf]: 1 }).lean() : []
-  const byId = new Map(taxa.map((doc) => [String(doc._id), String(doc[pf] ?? '')]))
-  const paths = (values: unknown) => relationIds(values).map((id) => byId.get(String(id)) ?? '').filter(Boolean)
+  const resolvePaths = async (field: 'include' | 'exclude') => {
+    const ids = [...new Set(saved.flatMap((g) => relationIds(g[field])))]
+    const constraint = { _id: { $in: ids } }
+    // An exclusion still applies when the caller's filter hides the excluded branch itself.
+    const query = field === 'include' ? withFilter(o, constraint) : constraint
+    const taxa = ids.length ? await modelOf(payload, o.collection).find(query, { [pf]: 1 }).lean() : []
+    const byId = new Map(taxa.map((doc) => [String(doc._id), String(doc[pf] ?? '')]))
+    return (values: unknown) => relationIds(values).map((id) => byId.get(String(id)) ?? '').filter(Boolean)
+  }
+  const [includePaths, excludePaths] = await Promise.all([resolvePaths('include'), resolvePaths('exclude')])
+  const includeRoots = (values: unknown) => {
+    const paths = [...new Set(includePaths(values))]
+    return paths.filter((path) => !paths.some((other) => path.startsWith(other + '/')))
+  }
   return saved.map((g) => ({
     id: String(g.id),
     name: String(g.name ?? ''),
     description: (g.description as string | null) ?? null,
     image: (g.image && typeof g.image === 'object' ? ((g.image as { url?: string }).url ?? null) : (g.imageUrl as string | null)) ?? null,
     order: Number(g.order ?? 0),
-    rule: { include: paths(g.include), exclude: paths(g.exclude) },
+    rule: { include: includeRoots(g.include), exclude: excludePaths(g.exclude) },
   }))
 }
 
@@ -225,7 +235,6 @@ export function groupsOverview(payload: Payload, o: BrowserOptions): Promise<(Gr
     const under = (path: string) => new RegExp(`^${escape(path)}(/|$)`)
     const out = []
     for (const g of await groups(payload, o)) {
-      // A single match selects each leaf document once, even if it matches multiple include paths.
       const counts = g.rule.include.length ? await model.aggregate<{ _id: boolean; n: number }>([
         { $match: withFilter(o, { [o.leaf.field]: o.leaf.equals }, {
           [pf]: { $in: g.rule.include.map(under), $nin: (g.rule.exclude ?? []).map(under) },
@@ -244,7 +253,7 @@ export function browseGroup(payload: Payload, o: BrowserOptions, id: string): Pr
     const group = (await groups(payload, o)).find((g) => g.id === id)
     if (!group) return null
     const children = new Map<string, Child>()
-    for (const root of new Set(group.rule.include)) {
+    for (const root of group.rule.include) {
       for (const child of await childrenUnder(payload, o, root, group.rule.exclude ?? [])) children.set(child.id, child)
     }
     return { group, children: [...children.values()] }
