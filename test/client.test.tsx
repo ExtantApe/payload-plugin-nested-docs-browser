@@ -40,6 +40,16 @@ describe('the browser never hides part of the tree', () => {
     expect(screen.getByRole('link', { name: 'Bgenus27' })).toBeTruthy()
   })
 
+  it('lists as many items under # as the bar counts, including empty records', () => {
+    render(<NestedDocsBrowser data={data([kid('1st', 2), kid('*Empty', 0), kid('Alpha', 1)])} noun="genera" layout="index" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Starting with #: 2' }))
+    const view = within(document.querySelector('[aria-live="polite"]') as HTMLElement)
+    expect.soft(view.getByText('1 with no species recorded')).toBeTruthy()
+    fireEvent.click(view.getByText('1 with no species recorded'))
+    expect(view.getAllByRole('listitem')).toHaveLength(2)
+    expect(view.getByRole('link', { name: '*Empty' })).toBeTruthy()
+  })
+
   it('fossil-only children sit behind a switch that says how many', () => {
     render(<NestedDocsBrowser data={data(genera)} noun="genera" />)
     const sw = screen.getByRole('checkbox', { name: /Include fossils/ })

@@ -7,7 +7,7 @@ type Lean = Record<string, unknown> & { _id: unknown }
 type Model = {
   find: (q: object, projection?: object) => { lean: () => Promise<Lean[]> }
   findOne: (q: object) => { lean: () => Promise<Lean | null> }
-  aggregate: (pipeline: object[]) => Promise<{ _id: string; n: number }[]>
+  aggregate: <T>(pipeline: object[]) => Promise<T[]>
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -26,6 +26,42 @@ function modelOf(payload: Payload, slug: string): Model {
  */
 export const CACHE_MAX = 500
 const cache = new Map<string, { at: number; value: unknown }>()
+const identities = new WeakMap<object, number>()
+let nextIdentity = 0
+
+function identity(value: object): number {
+  const existing = identities.get(value)
+  if (existing !== undefined) return existing
+  const id = ++nextIdentity
+  identities.set(value, id)
+  return id
+}
+
+function cacheValue(value: unknown): unknown {
+  if (value === null) return null
+  if (typeof value === 'function') return ['function', identity(value)]
+  if (typeof value !== 'object') return [typeof value, String(value)]
+  if (value instanceof RegExp) return ['regexp', value.source, value.flags]
+  if (value instanceof Date) return ['date', value.getTime()]
+  if (Array.isArray(value)) return ['array', value.map(cacheValue)]
+  const prototype = Object.getPrototypeOf(value)
+  const kind = prototype === Object.prototype || prototype === null ? 'object' : identity(value)
+  // MongoDB compares embedded documents in field order.
+  return [kind, Object.entries(value).map(([key, part]) => [key, cacheValue(part)])]
+}
+
+function browseKey(kind: string, payload: Payload, o: BrowserOptions, target?: string): string {
+  const { collection, pathField, labelField, levelField, leaf, hideByDefault, filter, describe, href, rootLabel } = o
+  const groupSlug = (o.groups && o.groups.slug) || 'nested-groups'
+  const options = { collection, pathField, labelField, levelField, leaf, hideByDefault, filter, describe, href, rootLabel, groupSlug }
+  return kind + ':' + JSON.stringify([identity(payload), target, cacheValue(options)])
+}
+
+const withFilter = (o: BrowserOptions, ...constraints: object[]) => {
+  const clauses = o.filter ? [o.filter, ...constraints] : constraints
+  return clauses.length === 1 ? clauses[0]! : { $and: clauses }
+}
+
 export const clearBrowseCache = () => cache.clear()
 /** How many entries the cache holds now (for tests and monitoring). */
 export const browseCacheSize = () => cache.size
@@ -70,20 +106,15 @@ const isLeaf = (o: BrowserOptions, doc: Lean) => doc[o.leaf.field] === o.leaf.eq
 async function leafCounts(o: BrowserOptions, model: Model, root: string, exclude: string[]): Promise<{ shown: Map<string, number>; hidden: Map<string, number> }> {
   const pf = o.pathField ?? 'path'
   const segment = depthOf(root) // index of the child segment in the split path
-  const match: Record<string, unknown> = {
-    ...(o.filter ?? {}),
-    [o.leaf.field]: o.leaf.equals,
-    [pf]: root ? { $regex: `^${escape(root)}/` } : { $exists: true },
-  }
   const notUnder = exclude.map((e) => ({ [pf]: { $not: new RegExp(`^${escape(e)}(/|$)`) } }))
-  const rows = await model.aggregate([
-    { $match: notUnder.length ? { $and: [match, ...notUnder] } : match },
+  const rows = await model.aggregate<{ _id: { child: string; hidden: boolean }; n: number }>([
+    { $match: withFilter(o, { [o.leaf.field]: o.leaf.equals }, { [pf]: root ? { $regex: `^${escape(root)}/` } : { $exists: true } }, ...notUnder) },
     { $project: { child: { $arrayElemAt: [{ $split: [`$${pf}`, '/'] }, segment] }, hidden: hides(o) ? hiddenExpr(o) : { $literal: false } } },
     { $group: { _id: { child: '$child', hidden: '$hidden' }, n: { $sum: 1 } } },
-  ] as object[])
+  ])
   const shown = new Map<string, number>()
   const hidden = new Map<string, number>()
-  for (const r of rows as unknown as { _id: { child: string; hidden: boolean }; n: number }[]) (r._id.hidden ? hidden : shown).set(r._id.child, r.n)
+  for (const r of rows) (r._id.hidden ? hidden : shown).set(r._id.child, r.n)
   return { shown, hidden }
 }
 
@@ -91,7 +122,7 @@ async function leafCounts(o: BrowserOptions, model: Model, root: string, exclude
 async function childrenUnder(payload: Payload, o: BrowserOptions, root: string, exclude: string[] = []): Promise<Child[]> {
   const model = modelOf(payload, o.collection)
   const pf = o.pathField ?? 'path'
-  const docs = await model.find({ ...(o.filter ?? {}), [pf]: { $regex: root ? `^${escape(root)}/[^/]+$` : '^[^/]+$' } }).lean()
+  const docs = await model.find(withFilter(o, { [pf]: { $regex: root ? `^${escape(root)}/[^/]+$` : '^[^/]+$' } })).lean()
   const { shown, hidden } = await leafCounts(o, model, root, exclude)
   const seg = depthOf(root)
   return docs
@@ -131,12 +162,12 @@ export type BrowseResult = {
 /** One level of the tree: the node, its ancestors (for the breadcrumb) and its children with counts. */
 export function browse(payload: Payload, o: BrowserOptions, path: string): Promise<BrowseResult> {
   const clean = path.replace(/^\/+|\/+$/g, '')
-  return cached(`node:${o.collection}:${clean}`, o.cacheMs ?? 300_000, async () => {
+  return cached(browseKey('node', payload, o, clean), o.cacheMs ?? 300_000, async () => {
     const model = modelOf(payload, o.collection)
     const pf = o.pathField ?? 'path'
     const parts = clean ? clean.split('/') : []
     const prefixes = parts.map((_, i) => parts.slice(0, i + 1).join('/'))
-    const docs = prefixes.length ? await model.find({ ...(o.filter ?? {}), [pf]: { $in: prefixes } }).lean() : []
+    const docs = prefixes.length ? await model.find(withFilter(o, { [pf]: { $in: prefixes } })).lean() : []
     const byPath = new Map(docs.map((d) => [String(d[pf]), d]))
     const self = clean ? byPath.get(clean) : undefined
     if (clean && !self) return { node: null, ancestors: [], children: [] }
@@ -160,32 +191,39 @@ export async function groups(payload: Payload, o: BrowserOptions, where?: Where)
   const slug = (o.groups && o.groups.slug) || 'nested-groups'
   const pf = o.pathField ?? 'path'
   const { docs } = await payload.find({ collection: slug as never, depth: 1, limit: 500, sort: 'order', overrideAccess: true, pagination: false, ...(where ? { where } : {}) })
-  const pathOf = (v: unknown) => (v && typeof v === 'object' ? String((v as Record<string, unknown>)[pf] ?? '') : '')
-  return (docs as unknown as Record<string, unknown>[]).map((g) => ({
+  const saved = docs as unknown as Record<string, unknown>[]
+  const idOf = (v: unknown) => v && typeof v === 'object' ? (v as { id?: unknown }).id : v
+  const relationIds = (values: unknown) => ((values as unknown[]) ?? []).map(idOf).filter((id) => id != null)
+  const ids = [...new Set(saved.flatMap((g) => [...relationIds(g.include), ...relationIds(g.exclude)]))]
+  const taxa = ids.length ? await modelOf(payload, o.collection).find(withFilter(o, { _id: { $in: ids } }), { [pf]: 1 }).lean() : []
+  const byId = new Map(taxa.map((doc) => [String(doc._id), String(doc[pf] ?? '')]))
+  const paths = (values: unknown) => relationIds(values).map((id) => byId.get(String(id)) ?? '').filter(Boolean)
+  return saved.map((g) => ({
     id: String(g.id),
     name: String(g.name ?? ''),
     description: (g.description as string | null) ?? null,
     image: (g.image && typeof g.image === 'object' ? ((g.image as { url?: string }).url ?? null) : (g.imageUrl as string | null)) ?? null,
     order: Number(g.order ?? 0),
-    rule: { include: ((g.include as unknown[]) ?? []).map(pathOf).filter(Boolean), exclude: ((g.exclude as unknown[]) ?? []).map(pathOf).filter(Boolean) },
+    rule: { include: paths(g.include), exclude: paths(g.exclude) },
   }))
 }
 
 /** Every group with its leaf counts, for the landing page. */
 export function groupsOverview(payload: Payload, o: BrowserOptions): Promise<(Group & { leaves: number; hiddenLeaves: number })[]> {
-  return cached(`groups:${o.collection}`, o.cacheMs ?? 300_000, async () => {
+  return cached(browseKey('groups', payload, o), o.cacheMs ?? 300_000, async () => {
     const model = modelOf(payload, o.collection)
+    const pf = o.pathField ?? 'path'
+    const under = (path: string) => new RegExp(`^${escape(path)}(/|$)`)
     const out = []
     for (const g of await groups(payload, o)) {
-      let leaves = 0
-      let hiddenLeaves = 0
-      for (const root of g.rule.include) {
-        const { shown, hidden } = await leafCounts(o, model, root.split('/').slice(0, -1).join('/'), g.rule.exclude ?? [])
-        const key = root.split('/').at(-1)!
-        leaves += shown.get(key) ?? 0
-        hiddenLeaves += hidden.get(key) ?? 0
-      }
-      out.push({ ...g, leaves, hiddenLeaves })
+      // A single match selects each leaf document once, even if it matches multiple include paths.
+      const counts = g.rule.include.length ? await model.aggregate<{ _id: boolean; n: number }>([
+        { $match: withFilter(o, { [o.leaf.field]: o.leaf.equals }, {
+          [pf]: { $in: g.rule.include.map(under), $nin: (g.rule.exclude ?? []).map(under) },
+        }) },
+        { $group: { _id: hides(o) ? { $cond: [hiddenExpr(o), true, false] } : { $literal: false }, n: { $sum: 1 } } },
+      ]) : []
+      out.push({ ...g, leaves: counts.find((row) => !row._id)?.n ?? 0, hiddenLeaves: counts.find((row) => row._id)?.n ?? 0 })
     }
     return out
   })
@@ -193,12 +231,14 @@ export function groupsOverview(payload: Payload, o: BrowserOptions): Promise<(Gr
 
 /** A group's page: the children of each included branch, minus excluded branches, merged. */
 export function browseGroup(payload: Payload, o: BrowserOptions, id: string): Promise<{ group: Group; children: Child[] } | null> {
-  return cached(`group:${o.collection}:${id}`, o.cacheMs ?? 300_000, async () => {
+  return cached(browseKey('group', payload, o, id), o.cacheMs ?? 300_000, async () => {
     const group = (await groups(payload, o)).find((g) => g.id === id)
     if (!group) return null
-    const children: Child[] = []
-    for (const root of group.rule.include) children.push(...(await childrenUnder(payload, o, root, group.rule.exclude ?? [])))
-    return { group, children }
+    const children = new Map<string, Child>()
+    for (const root of new Set(group.rule.include)) {
+      for (const child of await childrenUnder(payload, o, root, group.rule.exclude ?? [])) children.set(child.id, child)
+    }
+    return { group, children: [...children.values()] }
   }, (r) => r !== null)
 }
 
@@ -209,7 +249,9 @@ export function browseGroup(payload: Payload, o: BrowserOptions, id: string): Pr
 export async function groupCheck(payload: Payload, o: BrowserOptions, scope?: string, where?: Where) {
   const model = modelOf(payload, o.collection)
   const pf = o.pathField ?? 'path'
-  const leaves = await model.find({ ...(o.filter ?? {}), [o.leaf.field]: o.leaf.equals, ...(scope ? { [pf]: { $regex: `^${escape(scope)}/` } } : {}) }, { [pf]: 1 }).lean()
+  const constraints: object[] = [{ [o.leaf.field]: o.leaf.equals }]
+  if (scope) constraints.push({ [pf]: { $regex: `^${escape(scope)}/` } })
+  const leaves = await model.find(withFilter(o, ...constraints), { [pf]: 1 }).lean()
   const gs = await groups(payload, o, where)
   const m = groupMembership(leaves.map((l) => String(l[pf])), gs, scope)
   return { checked: leaves.length, groups: gs.length, none: m.none, several: m.several }

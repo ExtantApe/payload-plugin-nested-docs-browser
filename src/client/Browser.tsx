@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { breadcrumbJsonLd, chooseLayout, jsonLdText, letterIndex, leavesOf, planCrumbs, presentChildren, type Child, type Crumb, type CrumbKeep, type Layout, type Thresholds } from '../core/index.js'
+import { breadcrumbJsonLd, chooseLayout, initialLetter, jsonLdText, letterIndex, leavesOf, planCrumbs, presentChildren, type Child, type Crumb, type CrumbKeep, type Layout, type Thresholds } from '../core/index.js'
 import { NDB_STYLES } from './styles.js'
 
 /** Every word the browser shows, so a site can translate them. `{n}`, `{of}` and `{noun}` are filled in. */
@@ -524,8 +524,8 @@ export function NestedDocsBrowser({ data, noun, text: textIn, thresholds, sectio
             <div aria-live="polite">
               <CompactList
                 key={letter}
-                items={visible.filter((c) => (c.name[0] ?? '').toUpperCase() === letter || (letter === '#' && !/[A-Z]/i.test(c.name[0] ?? '')))}
-                empty={p.empty.filter((c) => (c.name[0] ?? '').toUpperCase() === letter)}
+                items={visible.filter((c) => initialLetter(c.name) === letter)}
+                empty={p.empty.filter((c) => initialLetter(c.name) === letter)}
                 defaultSort="az"
                 {...passOn}
               />
