@@ -72,16 +72,23 @@ export async function cached<T>(key: string, ttlMs: number, make: () => Promise<
   cache.delete(key)
   if (!keep(value)) return value
   while (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!)
-  cache.set(key, { at: Date.now(), value: copyOf(value) })
+  const stored = cloneOrNull(value)
+  if (stored === null) return value
+  cache.set(key, { at: Date.now(), value: stored.value })
   return value
 }
 
 // Callers get their own copy, so changing a result in place cannot change what later callers receive.
 function copyOf<T>(value: T): T {
+  return structuredClone(value)
+}
+
+// A result that cannot be copied is returned but never cached, so two callers never share one object.
+function cloneOrNull<T>(value: T): { value: T } | null {
   try {
-    return structuredClone(value)
+    return { value: structuredClone(value) }
   } catch {
-    return value
+    return null
   }
 }
 
@@ -197,22 +204,31 @@ export type Group = { id: string; name: string; description: string | null; imag
 
 /** The saved everyday groups, with their rules as paths. `where` limits them to the groups it matches (Payload refuses a query on a field that doesn't exist). */
 export async function groups(payload: Payload, o: BrowserOptions, where?: Where): Promise<Group[]> {
+  return (await groupsWithAllExcludes(payload, o, where)).map(showable)
+}
+
+type Counted = Group & { allExclude: string[] }
+
+// Counting needs every excluded path, but visitors only see excluded paths that pass the filter.
+const showable = ({ allExclude: _hidden, ...group }: Counted): Group => group
+
+async function groupsWithAllExcludes(payload: Payload, o: BrowserOptions, where?: Where): Promise<Counted[]> {
   const slug = (o.groups && o.groups.slug) || 'nested-groups'
   const pf = o.pathField ?? 'path'
   const { docs } = await payload.find({ collection: slug as never, depth: 1, limit: 500, sort: 'order', overrideAccess: true, pagination: false, ...(where ? { where } : {}) })
   const saved = docs as unknown as Record<string, unknown>[]
   const idOf = (v: unknown) => v && typeof v === 'object' ? (v as { id?: unknown }).id : v
   const relationIds = (values: unknown) => ((values as unknown[]) ?? []).map(idOf).filter((id) => id != null)
-  const resolvePaths = async (field: 'include' | 'exclude') => {
+  const resolvePaths = async (field: 'include' | 'exclude', filtered: boolean) => {
     const ids = [...new Set(saved.flatMap((g) => relationIds(g[field])))]
     const constraint = { _id: { $in: ids } }
     // An exclusion still applies when the caller's filter hides the excluded branch itself.
-    const query = field === 'include' ? withFilter(o, constraint) : constraint
+    const query = filtered ? withFilter(o, constraint) : constraint
     const taxa = ids.length ? await modelOf(payload, o.collection).find(query, { [pf]: 1 }).lean() : []
     const byId = new Map(taxa.map((doc) => [String(doc._id), String(doc[pf] ?? '')]))
     return (values: unknown) => relationIds(values).map((id) => byId.get(String(id)) ?? '').filter(Boolean)
   }
-  const [includePaths, excludePaths] = await Promise.all([resolvePaths('include'), resolvePaths('exclude')])
+  const [includePaths, excludePaths, shownExcludePaths] = await Promise.all([resolvePaths('include', true), resolvePaths('exclude', false), resolvePaths('exclude', true)])
   const includeRoots = (values: unknown) => {
     const paths = [...new Set(includePaths(values))]
     return paths.filter((path) => !paths.some((other) => path.startsWith(other + '/')))
@@ -223,7 +239,8 @@ export async function groups(payload: Payload, o: BrowserOptions, where?: Where)
     description: (g.description as string | null) ?? null,
     image: (g.image && typeof g.image === 'object' ? ((g.image as { url?: string }).url ?? null) : (g.imageUrl as string | null)) ?? null,
     order: Number(g.order ?? 0),
-    rule: { include: includeRoots(g.include), exclude: excludePaths(g.exclude) },
+    rule: { include: includeRoots(g.include), exclude: shownExcludePaths(g.exclude) },
+    allExclude: excludePaths(g.exclude),
   }))
 }
 
@@ -234,14 +251,14 @@ export function groupsOverview(payload: Payload, o: BrowserOptions): Promise<(Gr
     const pf = o.pathField ?? 'path'
     const under = (path: string) => new RegExp(`^${escape(path)}(/|$)`)
     const out = []
-    for (const g of await groups(payload, o)) {
+    for (const g of await groupsWithAllExcludes(payload, o)) {
       const counts = g.rule.include.length ? await model.aggregate<{ _id: boolean; n: number }>([
         { $match: withFilter(o, { [o.leaf.field]: o.leaf.equals }, {
-          [pf]: { $in: g.rule.include.map(under), $nin: (g.rule.exclude ?? []).map(under) },
+          [pf]: { $in: g.rule.include.map(under), $nin: g.allExclude.map(under) },
         }) },
         { $group: { _id: hides(o) ? { $cond: [hiddenExpr(o), true, false] } : { $literal: false }, n: { $sum: 1 } } },
       ]) : []
-      out.push({ ...g, leaves: counts.find((row) => !row._id)?.n ?? 0, hiddenLeaves: counts.find((row) => row._id)?.n ?? 0 })
+      out.push({ ...showable(g), leaves: counts.find((row) => !row._id)?.n ?? 0, hiddenLeaves: counts.find((row) => row._id)?.n ?? 0 })
     }
     return out
   })
@@ -250,11 +267,12 @@ export function groupsOverview(payload: Payload, o: BrowserOptions): Promise<(Gr
 /** A group's page: the children of each included branch, minus excluded branches, merged. */
 export function browseGroup(payload: Payload, o: BrowserOptions, id: string): Promise<{ group: Group; children: Child[] } | null> {
   return cached(browseKey('group', payload, o, id), o.cacheMs ?? 300_000, async () => {
-    const group = (await groups(payload, o)).find((g) => g.id === id)
-    if (!group) return null
+    const counted = (await groupsWithAllExcludes(payload, o)).find((g) => g.id === id)
+    if (!counted) return null
+    const group = showable(counted)
     const children = new Map<string, Child>()
     for (const root of group.rule.include) {
-      for (const child of await childrenUnder(payload, o, root, group.rule.exclude ?? [])) children.set(child.id, child)
+      for (const child of await childrenUnder(payload, o, root, counted.allExclude)) children.set(child.id, child)
     }
     return { group, children: [...children.values()] }
   }, (r) => r !== null)
