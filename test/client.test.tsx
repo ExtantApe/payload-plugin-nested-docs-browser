@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { NestedDocsBrowser } from '../src/client/index.js'
+import { NestedDocsBrowser, type LinkLike } from '../src/client/index.js'
 import type { Child } from '../src/core/index.js'
 
 afterEach(cleanup)
@@ -134,5 +134,33 @@ describe('mask images (one-color icons and silhouettes)', () => {
     const tortoise = screen.getByRole('img', { name: 'No photo yet (tortoise)' })
     expect(tortoise.tagName).toBe('IMG')
     expect(tortoise.getAttribute('src')).toBe('/s/tortoise.svg')
+  })
+})
+
+describe('Show all sorting', () => {
+  it('sorts the compact list largest first and switches to alphabetical order', () => {
+    render(<NestedDocsBrowser data={data([kid('Alpha', 2), kid('Zulu', 9), kid('Bravo', 5)])} noun="genera" layout="index" />)
+    const button = screen.getByRole('button', { name: 'Show all 3 genera' })
+    fireEvent.click(button)
+    const list = document.getElementById(button.getAttribute('aria-controls')!)!
+    const names = () => within(list).getAllByRole('link').map((link) => link.textContent)
+    expect(names()).toEqual(['Zulu', 'Bravo', 'Alpha'])
+    fireEvent.click(within(list).getByRole('button', { name: 'A–Z' }))
+    expect(names()).toEqual(['Alpha', 'Bravo', 'Zulu'])
+  })
+})
+
+describe('site links and styles', () => {
+  it('uses the site link component and supports a stylesheet nonce or an external stylesheet', () => {
+    const Link: LinkLike = ({ href, children, className }) => <a href={href} className={className} data-site-link="">{children}</a>
+    const props = { data: data([kid('Alpha', 2)]), noun: 'genera', Link }
+    const { container, rerender } = render(<NestedDocsBrowser {...props} nonce="site-nonce" />)
+    expect(screen.getByRole('link', { name: 'Squamata' }).hasAttribute('data-site-link')).toBe(true)
+    const card = screen.getByRole('link', { name: /Alpha/ })
+    expect(card.getAttribute('href')).toBe('/t/alpha')
+    expect(card.hasAttribute('data-site-link')).toBe(true)
+    expect(container.querySelector('style[data-ndb-styles]')?.getAttribute('nonce')).toBe('site-nonce')
+    rerender(<NestedDocsBrowser {...props} includeStyles={false} />)
+    expect(container.querySelector('style[data-ndb-styles]')).toBeNull()
   })
 })
