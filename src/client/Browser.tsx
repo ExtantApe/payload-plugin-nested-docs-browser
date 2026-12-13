@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { breadcrumbJsonLd, chooseLayout, jsonLdText, letterIndex, leavesOf, planCrumbs, presentChildren, type Child, type Crumb, type CrumbKeep, type Layout, type Thresholds } from '../core/index.js'
+import { breadcrumbJsonLd, chooseLayout, initialLetter, jsonLdText, letterIndex, leavesOf, planCrumbs, presentChildren, type Child, type Crumb, type CrumbKeep, type Layout, type Thresholds } from '../core/index.js'
 import { NDB_STYLES } from './styles.js'
 
 /** Every word the browser shows, so a site can translate them. `{n}`, `{of}` and `{noun}` are filled in. */
@@ -403,6 +403,18 @@ export type BrowserProps = {
   nonce?: string
 }
 
+/** A listed branch's count already includes its descendants. */
+function countLeaves(children: Child[], count: (child: Child) => number): number {
+  const branches = new Set(children.filter((child) => !child.isLeaf && count(child) > 0).map((child) => child.path))
+  return children.reduce((total, child) => {
+    for (let slash = child.path.lastIndexOf('/'); slash >= 0; slash = child.path.lastIndexOf('/', slash - 1)) {
+      if (slash === 0) break
+      if (branches.has(child.path.slice(0, slash))) return total
+    }
+    return total + count(child)
+  }, 0)
+}
+
 /**
  * One level of a large tree, laid out to suit how much is inside: a gallery for a few, a card grid for a
  * moderate number, sections or an A–Z index for many, and cards for leaves. Every shortened view has
@@ -422,8 +434,8 @@ export function NestedDocsBrowser({ data, noun, text: textIn, thresholds, sectio
   const firstShown = layout === 'leaves' || layout === 'gallery' ? 1000 : (thresholds?.firstShown ?? 12)
   const p = presentChildren(data.children, { showHidden, firstShown })
   const visible = [...p.first, ...p.rest]
-  const total = visible.reduce((n, c) => n + leavesOf(c, showHidden), 0)
-  const hiddenLeaves = data.children.reduce((n, c) => n + (c.hiddenLeaves ?? 0), 0)
+  const total = countLeaves(visible, (child) => leavesOf(child, showHidden))
+  const hiddenLeaves = countLeaves(data.children, (child) => child.hiddenLeaves ?? 0)
   const H = headingLevel === 1 ? 'h1' : 'h2'
   const common: Common = { text, Link, cx, showHidden, unstyled }
   const passOn = { text, Link, showHidden, classNames, unstyled }
@@ -524,8 +536,8 @@ export function NestedDocsBrowser({ data, noun, text: textIn, thresholds, sectio
             <div aria-live="polite">
               <CompactList
                 key={letter}
-                items={visible.filter((c) => (c.name[0] ?? '').toUpperCase() === letter || (letter === '#' && !/[A-Z]/i.test(c.name[0] ?? '')))}
-                empty={p.empty.filter((c) => (c.name[0] ?? '').toUpperCase() === letter)}
+                items={visible.filter((c) => initialLetter(c.name) === letter)}
+                empty={p.empty.filter((c) => initialLetter(c.name) === letter)}
                 defaultSort="az"
                 {...passOn}
               />

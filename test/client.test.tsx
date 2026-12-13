@@ -40,6 +40,30 @@ describe('the browser never hides part of the tree', () => {
     expect(screen.getByRole('link', { name: 'Bgenus27' })).toBeTruthy()
   })
 
+  it('lists as many items under # as the bar counts, including empty records', () => {
+    render(<NestedDocsBrowser data={data([kid('1st', 2), kid('*Empty', 0), kid('Alpha', 1)])} noun="genera" layout="index" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Starting with #: 2' }))
+    const view = within(document.querySelector('[aria-live="polite"]') as HTMLElement)
+    expect.soft(view.getByText('1 with no species recorded')).toBeTruthy()
+    fireEvent.click(view.getByText('1 with no species recorded'))
+    expect(view.getAllByRole('listitem')).toHaveLength(2)
+    expect(view.getByRole('link', { name: '*Empty' })).toBeTruthy()
+  })
+
+  it('counts species once when a listed branch also has listed descendants', () => {
+    const { container } = render(<NestedDocsBrowser data={data([
+      kid('Pogona', 2, { hiddenLeaves: 1 }),
+      kid('Pogona barbata', 1, { path: 'r/pogona/barbata', isLeaf: true }),
+      kid('Pogona vitticeps', 1, { path: 'r/pogona/vitticeps', isLeaf: true }),
+      kid('Pogona fossil', 0, { path: 'r/pogona/fossil', isLeaf: true, hidden: true, hiddenLeaves: 1 }),
+    ])} noun="taxa" />)
+    const summary = container.querySelector('.ndb__summary')
+    expect(summary?.textContent).toBe('2 species · 3 taxa')
+    expect(screen.getByText('(1)')).toBeTruthy()
+    fireEvent.click(screen.getByRole('checkbox', { name: /Include fossils/ }))
+    expect(summary?.textContent).toBe('3 species · 4 taxa')
+  })
+
   it('fossil-only children sit behind a switch that says how many', () => {
     render(<NestedDocsBrowser data={data(genera)} noun="genera" />)
     const sw = screen.getByRole('checkbox', { name: /Include fossils/ })

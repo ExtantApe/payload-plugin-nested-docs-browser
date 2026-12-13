@@ -105,12 +105,17 @@ export function collapseSingleChild(levels: Child[][]): number {
   return skip
 }
 
+export function initialLetter(name: string): string {
+  const initial = name.trim().charAt(0).toUpperCase()
+  return /^[A-Z]$/.test(initial) ? initial : '#'
+}
+
 /** The A–Z bar: letters with how many children start with each, in order. */
 export function letterIndex(children: Child[]): { letter: string; count: number }[] {
   const counts = new Map<string, number>()
   for (const c of children) {
-    const letter = c.name.trim().charAt(0).toUpperCase() || '#'
-    counts.set(/[A-Z]/.test(letter) ? letter : '#', (counts.get(/[A-Z]/.test(letter) ? letter : '#') ?? 0) + 1)
+    const letter = initialLetter(c.name)
+    counts.set(letter, (counts.get(letter) ?? 0) + 1)
   }
   return [...counts].map(([letter, count]) => ({ letter, count })).sort((a, b) => (a.letter === '#' ? 1 : b.letter === '#' ? -1 : a.letter.localeCompare(b.letter)))
 }
