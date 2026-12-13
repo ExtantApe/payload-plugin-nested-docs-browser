@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-12)
 
 - Filters now combine with the plugin's own query rules, and caches are separate for each filter and Payload instance.
 - Group includes respect the filter, and group exclusions still apply when the filter hides an excluded branch. Overlapping includes count each leaf once.
