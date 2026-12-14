@@ -129,6 +129,26 @@ describe('one level of the tree', () => {
     expect(await cached(`k${CACHE_MAX + 24}`, 60_000, async () => -1)).toBe(CACHE_MAX + 24)
     clearBrowseCache()
   })
+
+  it('returns a result that cannot be copied without caching it, so callers never share it', async () => {
+    clearBrowseCache()
+    const first = await cached('uncopyable', 60_000, async () => ({ n: 1, fn: () => 1 }))
+    expect(first.n).toBe(1)
+    expect(typeof first.fn).toBe('function')
+    expect(browseCacheSize()).toBe(0)
+
+    const second = await cached('uncopyable', 60_000, async () => ({ n: 2, fn: () => 2 }))
+    expect(second.n).toBe(2)
+    expect(second).not.toBe(first)
+
+    const copyableFirst = await cached('copyable', 60_000, async () => ({ n: 3 }))
+    const copyableSecond = await cached('copyable', 60_000, async () => ({ n: 4 }))
+    expect(copyableFirst.n).toBe(3)
+    expect(copyableSecond.n).toBe(3)
+    expect(copyableSecond).not.toBe(copyableFirst)
+    expect(browseCacheSize()).toBe(1)
+    clearBrowseCache()
+  })
 })
 
 describe('everyday groups', () => {
