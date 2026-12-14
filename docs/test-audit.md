@@ -1,5 +1,12 @@
 # Test audit
 
+## 2026-12-13: after 0.3.1 (filtered excludes and uncopyable results)
+
+- Promises from 0.3.1: visitors see only excluded paths that pass the filter, while the curator check counts every excluded branch; a result that can't be copied is returned but never cached, so two callers never share one object.
+- Covered already: the filtered excludes and the curator count, by `test/plugin.test.ts` (the Colubridae assertions added with the fix).
+- Gaps added: the uncopyable result, now covered by `test/plugin.test.ts`, "returns a result that cannot be copied without caching it, so callers never share it", with a copyable control that is cached. It fails when an uncopyable result is cached. 67 tests pass and the typecheck is clean. The test was drafted by Codex, and a session read the diff.
+- Gaps skipped: none.
+
 ## 2026-12-12: second round
 
 - Added coverage for anonymous curator requests when `access` refuses or allows access, with both a query and `true` from the group update rule.
